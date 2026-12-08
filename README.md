@@ -332,7 +332,7 @@ PIR detecta movimiento
         ↓
 Cámara toma fotografía
         ↓
-ESP32/Raspberry envía imagen
+ESP32 S3 envía imagen
         ↓
 API Django valida dispositivo y zona
         ↓
