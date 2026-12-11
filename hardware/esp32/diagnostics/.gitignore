@@ -1,2 +1,6 @@
 include/config.h
+include/config.h.d2.4-backup
+.d2.4a-backup/
+.d2.6-backup/
+.d2.8-backup/
 .pio/

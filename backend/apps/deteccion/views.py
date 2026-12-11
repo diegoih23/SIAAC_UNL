@@ -15,7 +15,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.nucleo.permissions import IsAdminOrReadOnly, IsOperatorOrAdminOrReadOnly
+from apps.nucleo.permissions import IsAdminOrReadOnly, IsOperatorOrAdminOrReadOnly, accessible_zone_q
 from apps.cultivos.models import Zone
 from ml.yolo.detector import get_detector
 
@@ -25,8 +25,11 @@ from .serializers import (
     DetectionEventSerializer,
     DetectionIngestSerializer,
     DeviceSerializer,
+    SurveillanceConfigSerializer,
 )
-from apps.monitoreo.services import broadcast_global, probe_device_status
+from apps.monitoreo.services import (
+    broadcast_global, probe_device_status, probe_unregistered_device,
+)
 
 
 class DeviceViewSet(viewsets.ModelViewSet):
@@ -35,6 +38,32 @@ class DeviceViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAdminOrReadOnly]
     filterset_fields = ["device_type", "status", "zone"]
     search_fields = ["name", "serial_number", "ip_address"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.user.is_admin_role:
+            return queryset
+        return queryset.filter(accessible_zone_q(self.request.user, "zone__")).distinct()
+
+    @action(detail=False, methods=["post"], url_path="check-connection")
+    def check_connection(self, request):
+        ip_address = request.data.get("ip_address")
+        device_type = request.data.get("device_type", Device.Type.ESP32)
+        if not ip_address:
+            return Response({"ip_address": "La dirección IP es obligatoria."}, status=400)
+        result = probe_unregistered_device(ip_address, device_type)
+        if not result["ok"]:
+            return Response(result, status=status.HTTP_502_BAD_GATEWAY)
+        status_data = result["data"]["status"]
+        mac = str(status_data.get("mac", "")).replace(":", "").lower()
+        existing = None
+        for candidate in Device.objects.all():
+            candidate_mac = str((candidate.metadata or {}).get("mac", "")).replace(":", "").lower()
+            if mac and candidate_mac == mac:
+                existing = candidate
+                break
+        result["existing_device"] = DeviceSerializer(existing).data if existing else None
+        return Response(result)
 
     @action(detail=True, methods=["post"])
     def heartbeat(self, request, pk=None):
@@ -65,6 +94,68 @@ class DeviceViewSet(viewsets.ModelViewSet):
         result["device"] = DeviceSerializer(device).data
         return Response(result, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
+    def _surveillance_config(self, device):
+        metadata = device.metadata or {}
+        defaults = {
+            "surveillance_enabled": False,
+            "surveillance_mode": "DISABLED",
+            "pir_available": False,
+            "analysis_window_seconds": 30,
+            "movement_extension_seconds": 15,
+            "cooldown_seconds": 10,
+            "fallback_interval_seconds": 60,
+            "max_analysis_window_seconds": 120,
+        }
+        return {key: metadata.get(key, value) for key, value in defaults.items()}
+
+    @action(detail=True, methods=["get"], url_path="surveillance/config")
+    def surveillance_config(self, request, pk=None):
+        device = self.get_object()
+        return Response(self._surveillance_config(device))
+
+    @action(detail=True, methods=["patch"], url_path="surveillance/config")
+    def update_surveillance_config(self, request, pk=None):
+        device = self.get_object()
+        serializer = SurveillanceConfigSerializer(
+            data={**self._surveillance_config(device), **request.data},
+            context={"device": device},
+        )
+        serializer.is_valid(raise_exception=True)
+        metadata = dict(device.metadata or {})
+        metadata.update(serializer.validated_data)
+        # This endpoint only prepares disabled configuration; it never starts workers.
+        metadata["surveillance_enabled"] = False
+        device.metadata = metadata
+        device.save(update_fields=["metadata", "updated_at"])
+        return Response(self._surveillance_config(device))
+
+    @action(detail=True, methods=["get"], url_path="surveillance/status")
+    def surveillance_status(self, request, pk=None):
+        device = self.get_object()
+        from apps.monitoreo.mqtt_receiver import mqtt_status
+        from apps.monitoreo.camera_acquisition import default_manager
+        from apps.deteccion.inference_manager import default_inference_manager
+        config = self._surveillance_config(device)
+        inference = default_inference_manager.status(device.pk)
+        acquisition = default_manager.status(device.pk)
+        return Response({
+            "device_id": device.pk,
+            "availability_state": device.status,
+            "surveillance_enabled": False,
+            "surveillance_mode": config["surveillance_mode"],
+            "surveillance_state": "DISABLED",
+            "pir_available": config["pir_available"],
+            "last_movement_at": None,
+            "last_detection_at": None,
+            "analysis_window_remaining": None,
+            "acquisition_state": acquisition.get("state"),
+            "inference_state": inference.get("state"),
+            "active_model": inference.get("model"),
+            "last_error": inference.get("last_inference_error"),
+            "mqtt": mqtt_status(device.pk),
+            "configuration": config,
+        })
+
 
 class AIModelViewSet(viewsets.ModelViewSet):
     queryset = AIModel.objects.all()
@@ -80,6 +171,12 @@ class DetectionEventViewSet(viewsets.ModelViewSet):
     filterset_fields = ["zone", "device", "object_class", "status"]
     search_fields = ["object_class", "notes"]
     ordering_fields = ["detected_at", "confidence"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.user.is_admin_role:
+            return queryset
+        return queryset.filter(accessible_zone_q(self.request.user, "zone__")).distinct()
 
     @action(detail=True, methods=["post"])
     def review(self, request, pk=None):

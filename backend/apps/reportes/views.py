@@ -1,7 +1,7 @@
 """Módulo 4: generación de reportes y tablero de supervisión."""
 from datetime import timedelta
 
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import viewsets
 from rest_framework.decorators import action
@@ -12,6 +12,7 @@ from rest_framework.views import APIView
 from apps.cultivos.models import Crop, Zone
 from apps.deteccion.models import DetectionEvent, Device
 from apps.respuestas.models import DisuasionActivation
+from apps.nucleo.permissions import accessible_zone_q
 from apps.notificaciones.models import Notification
 
 from .models import Report
@@ -25,6 +26,12 @@ class ReportViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     filterset_fields = ["report_type", "format", "status", "zone"]
     ordering_fields = ["created_at"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.user.is_admin_role:
+            return queryset
+        return queryset.filter(accessible_zone_q(self.request.user, "zone__")).distinct()
 
     def perform_create(self, serializer):
         report = serializer.save(generated_by=self.request.user)
@@ -46,17 +53,23 @@ class DashboardSummaryView(APIView):
         now = timezone.now()
         day_ago = now - timedelta(hours=24)
         events_today = DetectionEvent.objects.filter(detected_at__gte=day_ago)
+        if not request.user.is_admin_role:
+            events_today = events_today.filter(accessible_zone_q(request.user, "zone__")).distinct()
         not_read = Notification.objects.filter(user=request.user, is_read=False).count()
         return Response(
             {
                 "zones": {
-                    "total": Zone.objects.filter(is_deleted=False).count(),
-                    "active": Zone.objects.filter(is_deleted=False, is_active=True).count(),
+                    "total": Zone.objects.filter(is_deleted=False).filter(accessible_zone_q(request.user)).distinct().count()
+                    if not request.user.is_admin_role else Zone.objects.filter(is_deleted=False).count(),
+                    "active": Zone.objects.filter(is_deleted=False, is_active=True).filter(accessible_zone_q(request.user)).distinct().count()
+                    if not request.user.is_admin_role else Zone.objects.filter(is_deleted=False, is_active=True).count(),
                 },
-                "crops": Crop.objects.count(),
+                "crops": Crop.objects.count() if request.user.is_admin_role else Crop.objects.filter(
+                    Q(owner=request.user) | Q(assigned_users=request.user)
+                ).distinct().count(),
                 "devices": {
-                    "total": Device.objects.count(),
-                    "online": Device.objects.filter(status=Device.Status.ONLINE).count(),
+                    "total": Device.objects.count() if request.user.is_admin_role else Device.objects.filter(accessible_zone_q(request.user, "zone__")).distinct().count(),
+                    "online": Device.objects.filter(status=Device.Status.ONLINE).count() if request.user.is_admin_role else Device.objects.filter(status=Device.Status.ONLINE).filter(accessible_zone_q(request.user, "zone__")).distinct().count(),
                 },
                 "detections_24h": events_today.count(),
                 "disuasions_24h": DisuasionActivation.objects.filter(started_at__gte=day_ago).count(),

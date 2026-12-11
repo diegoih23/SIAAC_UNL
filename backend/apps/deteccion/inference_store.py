@@ -1,5 +1,5 @@
 """Resultados efímeros de inferencia, limitados a un resultado por dispositivo."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from threading import RLock
 
@@ -19,6 +19,8 @@ class InferenceResult:
     total_duration_ms: int
     age_at_start_ms: int | None
     age_at_end_ms: int | None
+    image_data: bytes
+    timings_ms: dict = field(default_factory=dict)
     status: str = "OK"
 
 

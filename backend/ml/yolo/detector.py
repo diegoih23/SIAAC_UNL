@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import hashlib
 from pathlib import Path
 import threading
 
@@ -23,20 +24,28 @@ def resolve_weights_path(weights: str) -> str:
     candidate = candidate.resolve()
     if not candidate.is_file():
         raise FileNotFoundError(f"Peso YOLO local no encontrado: {candidate}")
+    allowed_roots = [
+        (Path(__file__).resolve().parent / "weights").resolve(),
+        (Path(__file__).resolve().parent / "training").resolve(),
+    ]
+    if not any(candidate == root or root in candidate.parents for root in allowed_roots):
+        raise ValueError(f"Peso YOLO fuera de las rutas autorizadas: {candidate}")
     return str(candidate)
+
+ACTIVE_TARGET_CLASSES = ("bird", "squirrel", "cow", "dog", "horse")
 
 SUPPORTED_SPECIES = {
     "bird": "bird", "ave": "bird",
+    "squirrel": "squirrel", "ardilla": "squirrel",
     "cow": "cow", "vaca": "cow",
-    "sheep": "sheep", "oveja": "sheep",
     "dog": "dog", "perro": "dog",
     "horse": "horse", "caballo": "horse",
 }
 
 SPECIES_LABELS = {
     "bird": "Ave",
+    "squirrel": "Ardilla",
     "cow": "Vaca",
-    "sheep": "Oveja",
     "dog": "Perro",
     "horse": "Caballo",
 }
@@ -68,7 +77,22 @@ class YoloDetector:
                 weights_path = resolve_weights_path(self.weights)
                 logger.info("Cargando modelo YOLO local: %s en %s", weights_path, self.device)
                 self._model = YOLO(weights_path)
+                names = self._model.names
+                normalized = {int(key): str(value).lower() for key, value in names.items()}
+                if not any(name in ACTIVE_TARGET_CLASSES for name in normalized.values()):
+                    raise ValueError("El checkpoint no contiene clases objetivo compatibles.")
         return self._model
+
+    def model_info(self) -> dict:
+        path = Path(resolve_weights_path(self.weights))
+        model = self.load()
+        return {
+            "name": path.stem,
+            "version": "local",
+            "classes": {str(k): v for k, v in model.names.items()},
+            "confidence": self.confidence,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
 
     def predict(self, source, conf: float | None = None, classes: list[int] | None = None) -> list[dict]:
         """Ejecuta inferencia sobre una ruta, frame numpy o PIL.Image."""
@@ -97,7 +121,16 @@ class YoloDetector:
                         "bbox": [x1, y1, x2, y2],
                     }
                 )
-        return [detection for detection in detections if detection["object_class"]]
+        target_classes = set(ACTIVE_TARGET_CLASSES)
+        try:
+            from django.conf import settings
+            target_classes = set(getattr(settings, "YOLO_TARGET_CLASSES", ACTIVE_TARGET_CLASSES))
+        except Exception:
+            pass
+        return [
+            detection for detection in detections
+            if detection["object_class"] in target_classes
+        ]
 
     def annotated_frame(self, frame: np.ndarray, detections: list[dict]) -> np.ndarray:
         """Dibuja cajas y etiquetas sobre el frame (para streaming MJPEG)."""

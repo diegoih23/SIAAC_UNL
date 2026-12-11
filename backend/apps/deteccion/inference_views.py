@@ -3,7 +3,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.nucleo.permissions import IsOperatorOrAdmin
+from apps.nucleo.permissions import IsOperatorOrAdmin, accessible_zone_q
 
 from .inference_manager import default_inference_manager
 from .models import Device
@@ -17,6 +17,12 @@ def _device(request, device_id):
     # are introduced: only operators/admins can control workers.
     if not request.user.is_staff and getattr(request.user, "role", None) not in {"ADMIN", "OPERATOR"}:
         return None
+    if not request.user.is_admin_role:
+        device = device.__class__.objects.filter(
+            pk=device_id
+        ).filter(accessible_zone_q(request.user, "zone__")).first()
+        if device is None:
+            return None
     return device
 
 
@@ -60,6 +66,7 @@ class InferenceResultView(APIView):
             "device_id": result.device_id,
             "frame_id": result.frame_id,
             "frame_key": result.frame_key,
+            "acquisition_generation": result.frame_key.split(":", 1)[0],
             "received_at": result.received_at.isoformat(),
             "inferred_at": result.inferred_at.isoformat(),
             "width": result.width,
@@ -71,4 +78,5 @@ class InferenceResultView(APIView):
             "age_at_start_ms": result.age_at_start_ms,
             "age_at_end_ms": result.age_at_end_ms,
             "status": result.status,
+            "timings_ms": result.timings_ms,
         })

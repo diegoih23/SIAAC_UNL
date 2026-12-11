@@ -32,6 +32,9 @@ class InferenceManager:
         self._workers = {}
         self._lock = threading.RLock()
         self._model_lock = threading.Lock()
+        self._detector = None
+        self._confirmation_services = {}
+        self._confirmation_lock = threading.RLock()
 
     def start(self, device_id):
         with self._lock:
@@ -44,6 +47,20 @@ class InferenceManager:
             self._workers[device_id] = worker
             worker.thread.start()
             return worker
+
+    def warmup(self):
+        """Load the singleton detector before a surveillance window."""
+        with self._model_lock:
+            if self._detector is None:
+                self._detector = self.detector_factory()
+            model = self._detector.load()
+            return self._detector.model_info() if hasattr(self._detector, "model_info") else {"loaded": model is not None}
+
+    def _get_detector(self):
+        with self._model_lock:
+            if self._detector is None:
+                self._detector = self.detector_factory()
+            return self._detector
 
     def stop(self, device_id):
         with self._lock:
@@ -69,6 +86,25 @@ class InferenceManager:
     def result(self, device_id):
         return self.result_store.get(device_id)
 
+    def consume_confirmation(self, result):
+        """Consume each new result once; OFF avoids database access entirely."""
+        try:
+            from django.conf import settings
+            mode = getattr(settings, "YOLO_EVENT_MODE", "OFF").upper()
+        except Exception:
+            mode = "OFF"
+        if mode == "OFF":
+            return None
+        from apps.deteccion.confirmation import DetectionConfirmationService
+        from apps.deteccion.models import Device
+        with self._confirmation_lock:
+            service = self._confirmation_services.get(result.device_id)
+            if service is None:
+                service = DetectionConfirmationService(mode=mode)
+                self._confirmation_services[result.device_id] = service
+        device = Device.objects.select_related("zone").get(pk=result.device_id)
+        return service.consume(result, device)
+
 
 class _Worker:
     def __init__(self, manager, device_id, consumer_id):
@@ -80,6 +116,7 @@ class _Worker:
         self.last_error = None
         self.last_frame_id = None
         self.last_result_age_ms = None
+        self.model_info = None
         self.metrics = {key: 0 for key in (
             "inference_attempts", "inference_completed", "inference_failed",
             "frames_skipped_duplicate", "frames_skipped_stale", "frames_skipped_replaced",
@@ -92,11 +129,15 @@ class _Worker:
 
     def _frame_key(self, frame):
         digest = hashlib.sha256(frame.data).hexdigest()[:16]
-        return f"{frame.frame_id}:{frame.received_at.timestamp()}:{digest}"
+        return f"{frame.acquisition_generation}:{frame.frame_id}:{frame.received_at.timestamp()}:{digest}"
 
     def snapshot(self):
         return {"device_id": self.device_id, "state": self.state, "last_inference_frame_id": self.last_frame_id,
                 "last_inference_error": self.last_error, "last_result_age_ms": self.last_result_age_ms,
+                "model": (
+                    {key: self.model_info[key] for key in ("name", "version", "classes", "confidence")}
+                    if self.model_info else None
+                ),
                 **self.metrics}
 
     def _process_once(self, detector):
@@ -122,7 +163,9 @@ class _Worker:
         if image is None or image.shape[1] != frame.width or image.shape[0] != frame.height:
             raise ValueError("JPEG inválido o dimensiones incompatibles")
         if detector is None:
-            detector = self.manager.detector_factory()
+            detector = self.manager._get_detector()
+            if hasattr(detector, "model_info"):
+                self.model_info = detector.model_info()
         infer_started = time.monotonic()
         with self.manager._model_lock:
             detections = detector.predict(image)
@@ -131,12 +174,23 @@ class _Worker:
             (datetime.now(timezone.utc) - frame.received_at).total_seconds() * 1000
         )
         now = datetime.now(timezone.utc)
+        wait_ms = max(0, int((now - frame.received_at).total_seconds() * 1000))
         result = InferenceResult(
             self.device_id, frame.frame_id, key, frame.received_at, now,
             frame.width, frame.height, tuple(tuple(sorted(d.items())) for d in detections),
             decode_ms, infer_ms, int((time.monotonic() - started) * 1000), age, end_age,
+            bytes(frame.data),
+            {
+                "frame_age_at_receive_ms": frame.frame_age_ms,
+                "wait_until_inference_ms": wait_ms,
+                "decode_ms": decode_ms,
+                "inference_ms": infer_ms,
+                "total_ms": int((time.monotonic() - started) * 1000),
+                "store_publish_ms": 0,
+            },
         )
         self.manager.result_store.put(result)
+        self.manager.consume_confirmation(result)
         self.metrics["inference_completed"] += 1
         self._window_completed += 1
         self.metrics["detections_count"] = len(detections)
@@ -153,7 +207,7 @@ class _Worker:
 
     def run(self):
         self.state = "WAITING_FRAME"
-        detector = None
+        detector = self.manager._detector
         while not self.stop_event.is_set():
             try:
                 self.manager.acquisition.renew_internal_consumer(self.device_id, self.consumer_id)

@@ -28,3 +28,13 @@ def test_missing_model_fails_before_yolo_constructor():
         with pytest.raises(FileNotFoundError):
             detector.load()
     constructor.assert_not_called()
+
+
+def test_model_outside_authorized_roots_is_rejected_before_yolo_constructor(tmp_path):
+    candidate = tmp_path / "unexpected.pt"
+    candidate.write_bytes(b"not-a-model")
+    detector = YoloDetector(str(candidate))
+    with patch("ultralytics.YOLO") as constructor:
+        with pytest.raises(ValueError):
+            detector.load()
+    constructor.assert_not_called()

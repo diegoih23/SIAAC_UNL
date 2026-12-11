@@ -6,6 +6,7 @@ from apps.nucleo.models import TimeStampedModel
 
 OBJECT_CLASS_LABELS = {
     "bird": "Ave",
+    "squirrel": "Ardilla",
     "cow": "Vaca",
     "sheep": "Oveja",
     "dog": "Perro",

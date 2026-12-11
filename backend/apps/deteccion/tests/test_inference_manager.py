@@ -35,6 +35,12 @@ class FakeDetector:
         self.calls += 1
         return self.detections
 
+    def load(self):
+        return object()
+
+    def model_info(self):
+        return {"name": "fake", "version": "test"}
+
 
 class InferenceManagerTests(TestCase):
     def setUp(self):
@@ -70,6 +76,12 @@ class InferenceManagerTests(TestCase):
         self.manager.stop(4)
         self.assertEqual(len(self.acquisition.created), 1)
         self.assertEqual(len(self.acquisition.removed), 1)
+
+    def test_warmup_loads_detector_without_starting_worker(self):
+        info = self.manager.warmup()
+        self.assertEqual(info["name"], "fake")
+        self.assertEqual(self.manager.status(4)["state"], "IDLE")
+        self.assertEqual(self.acquisition.created, [])
 
     def test_same_frame_is_not_inferred_repeatedly(self):
         self.frames[4] = self.frame()

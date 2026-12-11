@@ -1,0 +1,5 @@
+# Instalar en un entorno virtual independiente, no en backend/.venv.
+ultralytics==8.4.213
+pyyaml>=6.0
+pillow>=10.0
+opencv-python-headless>=4.10

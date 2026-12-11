@@ -48,11 +48,16 @@ export const endpoints = {
   },
   detection: {
     devices: "/detection/devices/",
+    checkDevice: "/detection/devices/check-connection/",
     hardwareStatus: (id) => `/detection/devices/${id}/hardware-status/`,
     models: "/detection/models/",
     events: "/detection/events/",
     analyze: "/detection/events/analyze/",
     ingest: "/detection/events/ingest/",
     statistics: "/detection/events/statistics/",
+    inference: (id) => `/detection/inference/devices/${id}/`,
+    inferenceResult: (id) => `/detection/inference/devices/${id}/result/`,
+    surveillanceConfig: (id) => `/detection/devices/${id}/surveillance/config/`,
+    surveillanceStatus: (id) => `/detection/devices/${id}/surveillance/status/`,
   },
 };

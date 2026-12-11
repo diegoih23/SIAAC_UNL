@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import monitoringService from "../services/monitoringService";
+import detectionService from "../../deteccion/services/detectionService";
 
 const POLL_MS = 200;
 const RENEW_MS = 10000;
@@ -8,11 +9,13 @@ export default function useCameraMonitoring(deviceId) {
   const [state, setState] = useState({
     phase: "STOPPED", error: null, imageUrl: null, headers: {},
     status: null, displayFps: null,
+    inference: { state: "IDLE", result: null },
   });
   const consumerRef = useRef(null);
   const abortRef = useRef(null);
   const urlRef = useRef(null);
   const runRef = useRef(0);
+  const [showBoxes, setShowBoxes] = useState(true);
   const framesRef = useRef({
     requests: 0, responses: 0, unique: 0, duplicates: 0,
     shown: 0, started: 0, shownStarted: 0, lastId: null,
@@ -75,6 +78,7 @@ export default function useCameraMonitoring(deviceId) {
                 deviceId: response.headers["x-device-id"],
                 frameId, frameAgeMs: response.headers["x-frame-age-ms"],
                 receivedAt: response.headers["x-received-at"],
+                acquisitionGeneration: response.headers["x-acquisition-generation"],
                 imageState: response.headers["x-image-state"],
               },
               receiveFps: framesRef.current.unique * 1000 / elapsed,
@@ -131,6 +135,12 @@ export default function useCameraMonitoring(deviceId) {
 
   useEffect(() => () => revokeImage(), [revokeImage]);
 
+  // Al cerrar/cambiar el visor se libera únicamente el worker IA; el
+  // monitoreo visual mantiene su propio consumidor y puede detenerse aparte.
+  useEffect(() => () => {
+    if (deviceId) detectionService.stopInference(deviceId).catch(() => {});
+  }, [deviceId]);
+
   const refreshStatus = useCallback(async () => {
     if (!deviceId) return;
     try {
@@ -141,5 +151,42 @@ export default function useCameraMonitoring(deviceId) {
     }
   }, [deviceId]);
 
-  return { ...state, start, stop, refreshStatus, imageShown, active: Boolean(consumerRef.current) };
+  const startInference = useCallback(async () => {
+    if (!deviceId) return;
+    const { data } = await detectionService.startInference(deviceId);
+    setState((previous) => ({ ...previous, inference: { ...previous.inference, ...data } }));
+  }, [deviceId]);
+
+  const stopInference = useCallback(async () => {
+    if (!deviceId) return;
+    const { data } = await detectionService.stopInference(deviceId);
+    setState((previous) => ({ ...previous, inference: { state: "IDLE", result: null, ...data } }));
+  }, [deviceId]);
+
+  useEffect(() => {
+    if (!deviceId || state.inference?.state === "IDLE") return undefined;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const [{ data: status }, { data: result }] = await Promise.all([
+          detectionService.inferenceStatus(deviceId),
+          detectionService.inferenceResult(deviceId),
+        ]);
+        if (!cancelled) setState((previous) => ({ ...previous, inference: { ...status, result } }));
+      } catch { /* el estado visual de la cámara continúa disponible */ }
+    };
+    poll();
+    const timer = window.setInterval(poll, POLL_MS);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [deviceId, state.inference?.state]);
+
+  const matchingResult = state.inference?.result
+    && String(state.inference.result.frame_id) === String(state.headers.frameId)
+    && state.inference.result.acquisition_generation === state.headers.acquisitionGeneration
+    && state.inference.result.received_at === state.headers.receivedAt
+    ? state.inference.result : null;
+  return {
+    ...state, start, stop, refreshStatus, imageShown, startInference, stopInference,
+    showBoxes, setShowBoxes, matchingResult, active: Boolean(consumerRef.current),
+  };
 }

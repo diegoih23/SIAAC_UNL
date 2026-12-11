@@ -6,19 +6,44 @@
 #include <esp_chip_info.h>
 #include <esp_system.h>
 #include <esp_timer.h>
+#include <time.h>
 #include <lwip/sockets.h>
 #include <errno.h>
 #include "config.h"
+#include "pir_mqtt_publisher.h"
+#include "esp32_mqtt_transport.h"
 
 namespace {
-static constexpr const char *FIRMWARE_VARIANT = "C1.4b-fixed-http-camera";
+#if MQTT_ENABLED && PIR_ENABLED
+String mqttTimestamp() {
+  time_t now = time(nullptr);
+  if (now < 1577836800) return String();
+  struct tm utc;
+  gmtime_r(&now, &utc);
+  char buffer[25];
+  strftime(buffer, sizeof(buffer), "%Y-%m-%dT%H:%M:%SZ", &utc);
+  return String(buffer);
+}
+#endif
+#if MQTT_ENABLED
+WiFiClient mqttNetwork;
+Esp32MqttTransport *mqttTransport = nullptr;
+PirMqttPublisher *pirPublisher = nullptr;
+#endif
+static constexpr const char *FIRMWARE_VARIANT = SIAAC_FIRMWARE_VERSION;
 static constexpr const char *TRANSPORT_IMPLEMENTATION = "esp_http_server-nonblocking-send-select";
 bool pirWarmed = false;
+#if PIR_ENABLED
 bool lastPirState = false;
+#endif
 bool buzzerActive = false;
 bool wifiAttempted = false;
 unsigned long bootAt = 0;
+#if PIR_ENABLED
 unsigned long lastPirEvent = 0;
+#endif
+bool pirRawState = false;
+unsigned long lastMotionMs = 0;
 unsigned long buzzerUntil = 0;
 unsigned long wifiStartedAt = 0;
 unsigned long motionCount = 0;
@@ -359,7 +384,6 @@ esp_err_t sendCameraStatus(httpd_req_t *request) {
   } else {
     body += F("null");
   }
-  body.remove(body.length() - 1);
   body += F(",\"firmware_variant\":\"");
   body += FIRMWARE_VARIANT;
   body += F("\",\"transport_implementation\":\"");
@@ -559,6 +583,24 @@ esp_err_t statusHandler(httpd_req_t *request) {
   body += pirWarmed ? F("true") : F("false");
   body += F(",\"motion_count\":");
   body += motionCount;
+  body += F(",\"pir_enabled\":");
+  body += PIR_ENABLED ? F("true") : F("false");
+  body += F(",\"pir_gpio\":");
+  body += PIN_PIR;
+  body += F(",\"pir_raw_state\":");
+  body += pirRawState ? F("true") : F("false");
+  body += F(",\"mqtt_connected\":");
+#if MQTT_ENABLED
+  body += (mqttTransport != nullptr && mqttTransport->connected()) ? F("true") : F("false");
+#else
+  body += F("false");
+#endif
+  body += F(",\"mqtt_publish_success\":");
+  body += pirPublisher ? pirPublisher->published() : 0;
+  body += F(",\"mqtt_publish_failed\":");
+  body += pirPublisher ? pirPublisher->publishFailures() : 0;
+  body += F(",\"last_motion_ms\":");
+  body += lastMotionMs;
   body += F(",\"camera\":");
   body += cameraInitialized ? F("\"ready\"") : F("\"disabled\"");
   body += F("}");
@@ -814,7 +856,12 @@ void printWiFiInfo() {
 }
 
 void servicePir() {
+#if !PIR_ENABLED
+  pirRawState = false;
+  return;
+#else
   const bool state = digitalRead(PIN_PIR) == HIGH;
+  pirRawState = state;
   if (!pirWarmed) {
     if (millis() - bootAt >= PIR_WARMUP_MS) {
       pirWarmed = true;
@@ -829,26 +876,53 @@ void servicePir() {
   lastPirEvent = millis();
   if (state) {
     motionCount++;
+    lastMotionMs = millis();
     Serial.printf("[PIR] movimiento detectado #%lu en %lu ms\n", motionCount, millis());
+#if MQTT_ENABLED
+    if (pirPublisher) {
+      String eventId = String(bootAt) + "-" + String(motionCount);
+      String occurredAt = mqttTimestamp();
+      if (!occurredAt.isEmpty()) {
+        pirPublisher->enqueue(MQTT_DEVICE_ID, true, occurredAt, eventId,
+                              "ONLINE", millis());
+      }
+    }
+#endif
   } else {
     Serial.printf("[PIR] ausencia de movimiento en %lu ms\n", millis());
   }
+#endif
 }
 
 void startBuzzerTest() {
+#if !BUZZER_ENABLED
+  digitalWrite(PIN_BUZZER, LOW);
+  buzzerActive = false;
+  buzzerUntil = 0;
+  Serial.println(F("[BUZZER] bloqueado por BUZZER_ENABLED=0"));
+  return;
+#else
   if (buzzerActive) return;
   buzzerActive = true;
   buzzerUntil = millis() + BUZZER_TEST_MS;
   digitalWrite(PIN_BUZZER, HIGH);
   Serial.printf("[BUZZER] prueba digital iniciada durante %lu ms\n", BUZZER_TEST_MS);
+#endif
 }
 
 void serviceBuzzer() {
+#if !BUZZER_ENABLED
+  digitalWrite(PIN_BUZZER, LOW);
+  buzzerActive = false;
+  buzzerUntil = 0;
+  return;
+#else
   if (buzzerActive && millis() >= buzzerUntil) {
     digitalWrite(PIN_BUZZER, LOW);
     buzzerActive = false;
     Serial.println(F("[BUZZER] apagado"));
   }
+#endif
 }
 
 void printGeneralInfo() {
@@ -881,6 +955,9 @@ void handleSerial() {
 } // namespace
 
 void setup() {
+  static_assert(PIN_PIR == 21, "El PIR SIAAC debe permanecer en GPIO21");
+  static_assert(PIN_BUZZER == 47, "La bocina SIAAC debe permanecer en GPIO47");
+  static_assert(MQTT_DEVICE_ID == 4, "El firmware de diagnóstico debe usar ID 4");
   Serial.begin(115200);
   delay(300);
   bootAt = millis();
@@ -888,7 +965,10 @@ void setup() {
   deliveryWindowAt = bootAt;
   minFreeHeap = ESP.getFreeHeap();
   WiFi.onEvent(onWiFiEvent);
+#if PIR_ENABLED
   pinMode(PIN_PIR, INPUT);
+  pirRawState = digitalRead(PIN_PIR) == HIGH;
+#endif
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, LOW);
   Serial.println(F("\n[SIAAC] diagnostico iniciado; buzzer apagado"));
@@ -897,11 +977,22 @@ void setup() {
   fpsWindowAt = millis();
   Serial.println(F("[SIAAC] cámara preparada; streaming esperará conexión WiFi"));
   startWiFi();
+#if MQTT_ENABLED
+  // Credentials are supplied by the ignored local config at deployment time.
+  mqttTransport = new Esp32MqttTransport(mqttNetwork, MQTT_HOST, MQTT_PORT,
+                                         MQTT_USER, MQTT_PASSWORD, MQTT_CLIENT_ID);
+  pirPublisher = new PirMqttPublisher(*mqttTransport, MQTT_TOPIC_PIR,
+                                      MQTT_CLIENT_ID);
+#endif
   printMenu();
 }
 
 void loop() {
   serviceWiFi();
+#if MQTT_ENABLED
+  if (mqttTransport) mqttTransport->service();
+  if (pirPublisher) pirPublisher->service(millis());
+#endif
   serviceWiFiScan();
   servicePir();
   serviceBuzzer();

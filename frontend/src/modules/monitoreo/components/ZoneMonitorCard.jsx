@@ -10,14 +10,13 @@ export default function ZoneMonitorCard({ zone, readings = {}, cameras = [] }) {
           <h3>{zone.name}</h3>
           <p className="muted">{zone.crop_name || "Sin cultivo"}</p>
         </div>
-        <span className="live-pill"><i /> EN VIVO</span>
       </header>
 
       <div className="monitor-preview">
         {cameras[0]?.stream_url?.startsWith("http") ? (
           <img src={cameras[0].stream_url} alt={`Vista de ${zone.name}`} />
         ) : <Camera size={30} />}
-        <span>{cameras.length ? cameras[0].name : "Stream de la cámara"}</span>
+        <span>{cameras.length ? cameras[0].name : "Sin cámara configurada"}</span>
         <small>
           {cameras.length} cámara(s) configurada(s)
           {cameras.some((camera) => camera.has_night_vision) ? " · Visión nocturna" : ""}

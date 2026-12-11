@@ -1,3 +1,5 @@
+import re
+
 from rest_framework import serializers
 
 from .models import AIModel, DetectionEvent, Device
@@ -6,6 +8,8 @@ from .models import AIModel, DetectionEvent, Device
 class DeviceSerializer(serializers.ModelSerializer):
     zone_name = serializers.CharField(source="zone.name", read_only=True)
     device_type_display = serializers.CharField(source="get_device_type_display", read_only=True)
+    mac_address = serializers.SerializerMethodField()
+    hardware_capabilities = serializers.SerializerMethodField()
 
     class Meta:
         model = Device
@@ -13,9 +17,78 @@ class DeviceSerializer(serializers.ModelSerializer):
             "id", "name", "device_type", "device_type_display", "serial_number",
             "zone", "zone_name", "ip_address", "firmware_version",
             "status", "last_seen", "metadata", "created_at", "updated_at",
+            "mac_address", "hardware_capabilities",
         )
         read_only_fields = ("last_seen", "created_at", "updated_at")
 
+    def get_mac_address(self, obj):
+        return (obj.metadata or {}).get("mac")
+
+    def get_hardware_capabilities(self, obj):
+        metadata = obj.metadata or {}
+        return {
+            key: metadata.get(key)
+            for key in ("model", "camera", "resolution", "rssi", "flash_bytes",
+                        "psram_bytes", "hardware_monitoring_enabled")
+            if key in metadata
+        }
+
+    def validate(self, attrs):
+        metadata = dict(attrs.get("metadata") or getattr(self.instance, "metadata", {}) or {})
+        mac = metadata.get("mac")
+        if mac:
+            normalized = re.sub(r"[^0-9a-f]", "", str(mac).lower())
+            if len(normalized) != 12:
+                raise serializers.ValidationError({"metadata": {"mac": "MAC inválida."}})
+            metadata["mac"] = ":".join(normalized[index:index + 2].upper() for index in range(0, 12, 2))
+            duplicate = Device.objects.exclude(pk=getattr(self.instance, "pk", None)).filter(
+                metadata__mac__iexact=metadata["mac"]
+            ).exists()
+            if duplicate:
+                raise serializers.ValidationError(
+                    {"metadata": {"mac": "Ya existe un dispositivo con esta MAC."}}
+                )
+            attrs["metadata"] = metadata
+        return attrs
+
+
+class SurveillanceConfigSerializer(serializers.Serializer):
+    surveillance_enabled = serializers.BooleanField(required=False, default=False)
+    surveillance_mode = serializers.ChoiceField(
+        choices=("DISABLED", "MANUAL", "MOTION", "HYBRID", "CONTINUOUS"),
+        required=False, default="DISABLED",
+    )
+    pir_available = serializers.BooleanField(required=False, default=False)
+    analysis_window_seconds = serializers.IntegerField(required=False, min_value=5, max_value=300, default=30)
+    movement_extension_seconds = serializers.IntegerField(required=False, min_value=0, max_value=120, default=15)
+    cooldown_seconds = serializers.IntegerField(required=False, min_value=0, max_value=600, default=10)
+    fallback_interval_seconds = serializers.IntegerField(required=False, min_value=5, max_value=3600, default=60)
+    max_analysis_window_seconds = serializers.IntegerField(required=False, min_value=30, max_value=900, default=120)
+
+    def validate(self, attrs):
+        instance = self.context.get("device")
+        if attrs.get("surveillance_enabled") is True:
+            raise serializers.ValidationError(
+                {"surveillance_enabled": "La activación operativa está bloqueada durante esta fase."}
+            )
+        mode = attrs.get("surveillance_mode", "DISABLED")
+        pir = attrs.get("pir_available", False)
+        verified = bool((instance.metadata or {}).get("pir_available_verified", False)) if instance else False
+        if pir and not verified:
+            raise serializers.ValidationError(
+                {"pir_available": "No puede marcarse disponible sin capacidad verificada."}
+            )
+        if mode in {"MOTION", "HYBRID"} and not (pir and verified):
+            raise serializers.ValidationError(
+                {"surveillance_mode": "MOTION/HYBRID requieren capacidad PIR verificada."}
+            )
+        if attrs.get("max_analysis_window_seconds", 120) < attrs.get("analysis_window_seconds", 30):
+            raise serializers.ValidationError(
+                {"max_analysis_window_seconds": "Debe ser mayor o igual que la ventana inicial."}
+            )
+        if mode == "DISABLED" and attrs.get("surveillance_enabled", False):
+            raise serializers.ValidationError({"surveillance_mode": "DISABLED no puede estar habilitado."})
+        return attrs
 
 class AIModelSerializer(serializers.ModelSerializer):
     class Meta:
@@ -45,7 +118,6 @@ class DetectionEventSerializer(serializers.ModelSerializer):
         if not obj.image:
             return None
         return request.build_absolute_uri(obj.image.url) if request else obj.image.url
-
 
 class DetectionIngestSerializer(serializers.ModelSerializer):
     """Payload enviado por la Raspberry Pi tras ejecutar YOLO."""

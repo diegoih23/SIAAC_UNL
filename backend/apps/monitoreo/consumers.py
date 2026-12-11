@@ -2,11 +2,19 @@
 import json
 
 from channels.generic.websocket import AsyncWebsocketConsumer
+from channels.db import database_sync_to_async
+from apps.cultivos.models import Zone
 
 
 class ZoneConsumer(AsyncWebsocketConsumer):
     async def connect(self):
+        if not self.scope["user"].is_authenticated:
+            await self.close()
+            return
         self.zone_id = self.scope["url_route"]["kwargs"]["zone_id"]
+        if not await self._can_access_zone(self.zone_id):
+            await self.close()
+            return
         self.group_name = f"zone_{self.zone_id}"
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         await self.accept()
@@ -18,6 +26,22 @@ class ZoneConsumer(AsyncWebsocketConsumer):
     async def receive(self, text_data=None, bytes_data=None):
         if text_data == "ping":
             await self.send(json.dumps({"event": "pong"}))
+
+    @database_sync_to_async
+    def _can_access_zone(self, zone_id):
+        user = self.scope["user"]
+        if getattr(user, "is_admin_role", False):
+            return Zone.objects.filter(pk=zone_id, is_deleted=False).exists()
+        return Zone.objects.filter(
+            pk=zone_id,
+            is_deleted=False,
+        ).filter(
+            crop__owner=user
+        ).exists() or Zone.objects.filter(
+            pk=zone_id,
+            is_deleted=False,
+            crop__assigned_users=user,
+        ).exists()
 
     async def zone_event(self, event):
         await self.send(json.dumps({

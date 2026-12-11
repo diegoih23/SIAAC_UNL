@@ -1,7 +1,7 @@
 const labels = {
   bird: "Ave",
+  squirrel: "Ardilla (modelo pendiente)",
   cow: "Vaca",
-  sheep: "Oveja",
   dog: "Perro",
   horse: "Caballo",
 };

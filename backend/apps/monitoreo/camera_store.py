@@ -17,6 +17,7 @@ class StoredFrame:
     received_at: datetime
     width: int
     height: int
+    acquisition_generation: str = ""
 
 
 class CameraStore:

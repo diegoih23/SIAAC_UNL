@@ -1,5 +1,6 @@
 """Módulo 3: consulta de lecturas, cámaras e ingesta desde hardware."""
 from django.conf import settings
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -7,7 +8,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.nucleo.permissions import IsAdminOrReadOnly
+from apps.nucleo.permissions import IsAdminOrReadOnly, accessible_zone_q
 
 from .models import Camera, SensorReading
 from .serializers import CameraSerializer, SensorReadingSerializer
@@ -22,6 +23,12 @@ class CameraViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAdminOrReadOnly]
     filterset_fields = ["zone", "status", "has_night_vision"]
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.user.is_admin_role:
+            return queryset
+        return queryset.filter(accessible_zone_q(self.request.user, "zone__")).distinct()
+
     @action(detail=True, methods=["post"])
     def snapshot(self, request, pk=None):
         camera = self.get_object()
@@ -35,6 +42,12 @@ class SensorReadingViewSet(viewsets.ReadOnlyModelViewSet):
     permission_classes = [IsAuthenticated]
     filterset_fields = ["zone", "device", "sensor_type"]
     ordering_fields = ["recorded_at", "value"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.user.is_admin_role:
+            return queryset
+        return queryset.filter(accessible_zone_q(self.request.user, "zone__")).distinct()
 
     @action(detail=False, methods=["get"])
     def latest(self, request):
@@ -68,8 +81,17 @@ class SensorIngestView(APIView):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
-def _camera_device(pk):
-    return Device.objects.select_related("zone").get(pk=pk, device_type=Device.Type.ESP32)
+def _camera_device(pk, user):
+    queryset = Device.objects.select_related("zone").filter(
+        pk=pk, device_type=Device.Type.ESP32
+    )
+    if not user.is_admin_role:
+        # Devices without a zone remain usable for the existing pairing flow;
+        # assigned-zone devices still require the normal scope check.
+        queryset = queryset.filter(
+            Q(zone__isnull=True) | accessible_zone_q(user, "zone__")
+        )
+    return queryset.get()
 
 
 class CameraConsumerView(APIView):
@@ -77,7 +99,7 @@ class CameraConsumerView(APIView):
 
     def post(self, request, device_id):
         try:
-            device = _camera_device(device_id)
+            device = _camera_device(device_id, request.user)
         except Device.DoesNotExist:
             return Response({"detail": "Dispositivo no encontrado."}, status=404)
         consumer = default_manager.create_consumer(device, request.user)
@@ -106,7 +128,7 @@ class CameraStatusView(APIView):
 
     def get(self, request, device_id):
         try:
-            device = _camera_device(device_id)
+            device = _camera_device(device_id, request.user)
         except Device.DoesNotExist:
             return Response({"detail": "Dispositivo no encontrado."}, status=404)
         result = default_manager.status(device.pk)
@@ -119,7 +141,7 @@ class CameraFrameView(APIView):
 
     def get(self, request, device_id):
         try:
-            _camera_device(device_id)
+            _camera_device(device_id, request.user)
         except Device.DoesNotExist:
             return Response({"detail": "Dispositivo no encontrado."}, status=404)
         frame = default_manager.store.get(device_id)
@@ -132,6 +154,7 @@ class CameraFrameView(APIView):
         response["X-Frame-ID"] = "" if frame.frame_id is None else str(frame.frame_id)
         response["X-Frame-Age-Ms"] = "" if frame.frame_age_ms is None else str(frame.frame_age_ms)
         response["X-Received-At"] = frame.received_at.isoformat()
+        response["X-Acquisition-Generation"] = frame.acquisition_generation
         age = frame.frame_age_ms
         if age is not None:
             age += int((timezone.now() - frame.received_at).total_seconds() * 1000)

@@ -51,7 +51,7 @@ def send_notification(user, title, message, *, category=Notification.Category.SY
     return notification
 
 
-def notify_detection(event) -> list[Notification]:
+def notify_detection(event, *, send_email=True) -> list[Notification]:
     """Notifica a administradores y operadores cuando YOLO detecta un objeto."""
     recipients = User.objects.filter(is_active=True).filter(
         Q(role__in=["ADMIN", "OPERATOR"])
@@ -78,7 +78,7 @@ def notify_detection(event) -> list[Notification]:
             related_event=event,
         )
         notifications.append(notification)
-        if user.email:
+        if send_email and user.email:
             try:
                 send_siaac_detection_email(recipient=user.email, event=event)
             except Exception:

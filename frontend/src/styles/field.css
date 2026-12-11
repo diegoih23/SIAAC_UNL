@@ -20,6 +20,10 @@
 .camera-placeholder { display: grid; justify-items: center; gap: 10px; color: #b6c8bd; }
 .camera-metrics { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-top: 14px; color: var(--muted); font-size: .82rem; }
 .camera-metrics strong { color: var(--text); }
+.surveillance-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 16px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.surveillance-summary div { display: grid; gap: 4px; min-width: 0; }
+.surveillance-summary strong { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .04em; }
+.surveillance-summary span { color: var(--text); overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .camera-selector, .camera-panel-header { align-items: stretch; flex-direction: column; }
   .camera-selector select { width: 100%; min-width: 0; }

@@ -7,7 +7,6 @@ gestores durante un reinicio de desarrollo; por eso esta etapa no debe usarse
 con autoreload para validar concurrencia. ``shutdown_all`` permite el cierre
 ordenado del gestor.
 """
-import ipaddress
 import json
 import logging
 import os
@@ -25,7 +24,7 @@ from PIL import Image
 from apps.deteccion.models import Device
 
 from .camera_store import StoredFrame, default_camera_store
-from .services import probe_device_status
+from .services import probe_device_status, validate_private_device_address
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +73,7 @@ class AcquisitionSession:
     completed_frames: int = 0
     backoff_seconds: float = 0.0
     errors: dict = field(default_factory=dict)
+    generation: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 class CameraAcquisitionManager:
@@ -182,10 +182,7 @@ class CameraAcquisitionManager:
     def _validate_address(self, device):
         if not device.ip_address:
             raise ValueError("El dispositivo no tiene IP registrada.")
-        address = ipaddress.ip_address(str(device.ip_address))
-        if address.version != 4 or not address.is_private or address.is_loopback or address.is_link_local:
-            raise ValueError("La IP del dispositivo no pertenece a la red privada.")
-        return address
+        return validate_private_device_address(device.ip_address)
 
     def _ensure_identity(self, device, session):
         now = time.monotonic()
@@ -307,7 +304,8 @@ class CameraAcquisitionManager:
                         session.state = "RUNNING"
                     if not duplicate:
                         self.store.put(device_id, StoredFrame(
-                            data, frame_id, age, datetime.now(timezone.utc), width, height
+                            data, frame_id, age, datetime.now(timezone.utc), width, height,
+                            session.generation,
                         ))
                     delay = self.min_interval
                 except Exception as exc:

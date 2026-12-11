@@ -39,6 +39,15 @@ hardware/raspberry_pi/models/*
 hardware/raspberry_pi/evidence/*
 !hardware/raspberry_pi/evidence/.gitkeep
 
+# Entrenamiento local: conservar únicamente scripts y documentación
+backend/ml/yolo/training/dataset/
+backend/ml/yolo/training/runs/
+backend/ml/yolo/training/checkpoints/
+backend/ml/yolo/training/results/
+backend/ml/yolo/training/*.json
+backend/ml/yolo/training/.pilot/
+backend/ml/yolo/training/.venv-pilot/
+
 # IDE / sistema
 .vscode/
 .idea/

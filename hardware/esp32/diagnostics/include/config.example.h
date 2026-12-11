@@ -7,6 +7,15 @@
 #define PIN_PIR 21
 #define PIN_BUZZER 47
 #define PIN_LED_STATUS 48
+#define MQTT_ENABLED 0
+#define MQTT_DEVICE_ID 4
+// Completar solo en config.h local, nunca en este archivo:
+// #define MQTT_HOST "HOST_DEL_BROKER"
+// #define MQTT_PORT 1883
+// #define MQTT_USER "USUARIO_DISPOSITIVO_4"
+// #define MQTT_PASSWORD "CLAVE_LOCAL"
+// #define MQTT_CLIENT_ID "siaac-esp32-4"
+// #define MQTT_TOPIC_PIR "siaac/devices/4/pir"
 
 #define PIR_WARMUP_MS 30000UL
 #define PIR_MIN_INTERVAL_MS 8000UL

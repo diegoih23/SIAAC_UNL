@@ -1,25 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Camera, Map, Radio, RefreshCw } from "lucide-react";
-import StatCard from "../../../components/ui/StatCard";
-import { useFeedback } from "../../../components/ui/Feedback";
-import { requestMessage } from "../../../utils/requestMessage";
-import EmptyState from "../../../components/ui/EmptyState";
+import { Radio, RefreshCw } from "lucide-react";
 import { useApi } from "../../../hooks/useApi";
 import { useWebSocket } from "../../../hooks/useWebSocket";
 import { endpoints } from "../../../api/endpoints";
 import { detectionLabel } from "../../../utils/detectionLabels";
-import ZoneMonitorCard from "../components/ZoneMonitorCard";
-import monitoringService from "../services/monitoringService";
 import detectionService from "../../deteccion/services/detectionService";
 import useCameraMonitoring from "../hooks/useCameraMonitoring";
 import CameraViewer from "../components/CameraViewer";
 
 export default function MonitoringPage() {
-  const { notify } = useFeedback();
-  const { items: zones, loading, reload } = useApi(endpoints.crops.zones, { params: { is_active: true } });
-  const { items: cameras } = useApi(endpoints.monitoring.cameras);
   const { items: devices } = useApi(endpoints.detection.devices, { params: { device_type: "ESP32" } });
-  const [readings, setReadings] = useState({});
   const [feed, setFeed] = useState([]);
   const [connected, setConnected] = useState(false);
   const [hardware, setHardware] = useState({});
@@ -27,6 +17,23 @@ export default function MonitoringPage() {
   const hardwarePollRef = useRef(0);
   const selectedDevice = devices.find((device) => String(device.id) === String(selectedDeviceId));
   const camera = useCameraMonitoring(selectedDevice?.id);
+  const [surveillance, setSurveillance] = useState(null);
+  useEffect(() => {
+    let active = true;
+    if (!selectedDevice?.id) { setSurveillance(null); return undefined; }
+    const load = async () => {
+      try {
+        const [configResponse, statusResponse] = await Promise.all([
+          detectionService.surveillanceConfig(selectedDevice.id),
+          detectionService.surveillanceStatus(selectedDevice.id),
+        ]);
+        if (active) setSurveillance({ config: configResponse.data, status: statusResponse.data });
+      } catch { if (active) setSurveillance(null); }
+    };
+    load();
+    const timer = window.setInterval(load, 10000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selectedDevice?.id]);
 
   const pollHardware = useCallback(async () => {
     const pollId = ++hardwarePollRef.current;
@@ -58,32 +65,7 @@ export default function MonitoringPage() {
     return () => window.clearInterval(interval);
   }, [pollHardware]);
 
-  const loadLatest = useCallback(async () => {
-    try {
-      const { data } = await monitoringService.latestReadings();
-      const grouped = {};
-      data.forEach((reading) => {
-        grouped[reading.zone] = grouped[reading.zone] || {};
-        grouped[reading.zone][reading.sensor_type] = reading;
-      });
-      setReadings(grouped);
-    } catch (error) {
-      notify(requestMessage(error, "No se pudieron actualizar las lecturas de los sensores."), "error");
-    }
-  }, [notify]);
-
-  useEffect(() => {
-    loadLatest();
-  }, [loadLatest]);
-
   const handleMessage = useCallback((message) => {
-    if (message.event === "sensor.reading") {
-      const reading = message.payload;
-      setReadings((prev) => ({
-        ...prev,
-        [reading.zone]: { ...(prev[reading.zone] || {}), [reading.sensor_type]: reading },
-      }));
-    }
     if (["detection.event", "device.registered"].includes(message.event)) {
       setFeed((prev) => [message.payload, ...prev].slice(0, 8));
     }
@@ -118,15 +100,10 @@ export default function MonitoringPage() {
         </div>
         <div className="page-actions">
           <span className={`conn-pill ${connected ? "on" : "off"}`}><Radio size={14} /> {connected ? "Conectado" : "Desconectado"}</span>
-          <button className="btn btn-ghost" onClick={() => { reload(); loadLatest(); }}><RefreshCw size={16} /> Actualizar</button>
+      <button className="btn btn-ghost" onClick={() => window.location.reload()}><RefreshCw size={16} /> Actualizar</button>
         </div>
       </header>
 
-      <div className="stats-grid telemetry-stats">
-        <StatCard label="Zonas en pantalla" value={loading ? "—" : zones.length} icon={Map} to="/zones" />
-        <StatCard label="Cámaras registradas en la página" value={cameras.length} icon={Camera} />
-        <StatCard label="Eventos en esta sesión" value={feed.length} hint="Últimos ocho recibidos" icon={Radio} />
-      </div>
       <section className="event-feed">
         <h3>Estado del hardware ESP32</h3>
         {devices.length === 0 && <p className="muted">No hay ESP32 registradas.</p>}
@@ -138,7 +115,7 @@ export default function MonitoringPage() {
             <div className="feed-item" key={device.id}>
               <span className="pulse-dot" />
               <p><strong>{device.name}</strong> · {label} · IP {data?.ip || device.ip_address || "—"}
-                <br /><small>MAC {data?.mac || "—"} · RSSI {data?.rssi ?? "—"} dBm · Flash {data?.flash_bytes ?? "—"} · PSRAM {data?.psram_detected ? "disponible" : "no disponible"} · RAM {data?.free_heap ?? "—"} · Cámara {data?.camera || "deshabilitada"} · PIR/buzzer: pendientes de validación</small>
+                <br /><small>MAC {data?.mac || "—"} · RSSI {data?.rssi ?? "—"} dBm · Flash {data?.flash_bytes ?? "—"} · PSRAM {data?.psram_detected ? "disponible" : "no disponible"} · RAM {data?.free_heap ?? "—"} · Cámara {data?.camera || "deshabilitada"} · PIR: pendiente aceptación física · bocina: deshabilitada</small>
               </p>
               <small>{device.last_seen ? new Date(device.last_seen).toLocaleString("es-CO") : "sin comunicación"}</small>
             </div>
@@ -157,21 +134,20 @@ export default function MonitoringPage() {
           </select>
         </div>
         {selectedDevice ? <CameraViewer device={selectedDevice} camera={camera} onStart={camera.start} onStop={camera.stop} /> : <p className="muted">Selecciona una ESP32 para iniciar el monitoreo.</p>}
+       {selectedDevice && <section className="surveillance-summary" aria-label="Estado de vigilancia autónoma">
+          <div><strong>Vigilancia autónoma</strong><span>{surveillance?.status?.surveillance_state ? ({ DISABLED: "Deshabilitada", IDLE: "En espera", ANALYZING: "Analizando", RECONNECTING: "Reconectando", DISCONNECTED: "Desconectada", ERROR: "Error" }[surveillance.status.surveillance_state] || surveillance.status.surveillance_state) : "—"}</span></div>
+          <div><strong>Modo</strong><span>{surveillance?.config?.surveillance_mode ? ({ DISABLED: "Deshabilitado", MANUAL: "Manual", MOTION: "Movimiento", HYBRID: "Híbrido", CONTINUOUS: "Continuo" }[surveillance.config.surveillance_mode] || surveillance.config.surveillance_mode) : "—"}</span></div>
+          <div><strong>PIR</strong><span>{surveillance?.config ? (surveillance.config.pir_available ? "Verificado" : "No verificado") : "—"}</span></div>
+          <div><strong>Modelo activo</strong><span>{surveillance?.status?.active_model?.name || "—"}</span></div>
+           <div><strong>Último movimiento</strong><span>{surveillance?.status?.last_movement_at ? new Date(surveillance.status.last_movement_at).toLocaleString("es-CO") : "—"}</span></div>
+           <div><strong>MQTT</strong><span>{surveillance?.status?.mqtt?.broker_connected ? (surveillance.status.mqtt.device_connected ? "Dispositivo conectado" : "Broker conectado · dispositivo sin comunicación") : "Sin conexión al broker"}</span></div>
+            <div><strong>Último PIR válido</strong><span>{surveillance?.status?.mqtt?.last_valid_message ? new Date(surveillance.status.mqtt.last_valid_message).toLocaleString("es-CO") : "—"}</span></div>
+            <div><strong>Duplicados rechazados</strong><span>{surveillance?.status?.mqtt?.rejected_duplicates ?? "—"}</span></div>
+            <div><strong>Mensajes rechazados</strong><span>{surveillance?.status?.mqtt?.rejected_messages ?? "—"}</span></div>
+          <div><strong>Última detección confirmada</strong><span>{surveillance?.status?.last_detection_at ? new Date(surveillance.status.last_detection_at).toLocaleString("es-CO") : "—"}</span></div>
+          {surveillance?.status?.last_error && <p className="error-text">{surveillance.status.last_error}</p>}
+        </section>}
       </section>
-      <div className="monitor-grid">
-        {zones.map((zone) => (
-          <ZoneMonitorCard
-            key={zone.id}
-            zone={zone}
-            readings={readings[zone.id]}
-            cameras={cameras.filter((camera) => camera.zone === zone.id)}
-          />
-        ))}
-      </div>
-
-      {zones.length === 0 && !loading && (
-        <EmptyState title="No hay zonas activas" description="Registra una zona y asigna dispositivos para iniciar el monitoreo." />
-      )}
 
       <section className="event-feed">
         <h3>Últimos eventos</h3>

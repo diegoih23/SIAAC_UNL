@@ -35,14 +35,14 @@ VALUES
 INSERT IGNORE INTO modelos_ia
   (id, created_at, updated_at, name, version, architecture, weights_path, confidence_threshold, iou_threshold, classes, is_active)
 VALUES
-  (1, NOW(6), NOW(6), 'SIAAC Intrusos', '1.0', 'YOLO11', 'ml/yolo/weights/siaac_intrusos.pt', 0.45, 0.50,
-   JSON_ARRAY('person', 'dog', 'cat', 'bird', 'car', 'motorcycle'), 1);
+   (1, NOW(6), NOW(6), 'SIAAC Animales', '1.0', 'YOLO11', 'ml/yolo/weights/siaac_animales.pt', 0.45, 0.50,
+    JSON_ARRAY('squirrel', 'cow', 'horse', 'dog', 'bird'), 1);
 
 INSERT IGNORE INTO reglas_disuasion
   (id, created_at, updated_at, name, zone_id, trigger_classes, min_confidence, action, duration_seconds, is_active)
 VALUES
   (1, NOW(6), NOW(6), 'Intrusión nocturna', 1, JSON_ARRAY('person'), 0.65, 'BOTH', 15, 1),
-  (2, NOW(6), NOW(6), 'Animales en el lote', 1, JSON_ARRAY('dog', 'cat', 'bird'), 0.70, 'SIREN', 10, 1);
+   (2, NOW(6), NOW(6), 'Animales en el lote', 1, JSON_ARRAY('squirrel', 'cow', 'horse', 'dog', 'bird'), 0.70, 'SIREN', 10, 1);
 
 -- Lecturas de ejemplo (PIR + temperatura)
 INSERT INTO lecturas_sensor

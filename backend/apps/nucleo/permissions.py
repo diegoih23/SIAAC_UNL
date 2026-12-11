@@ -1,5 +1,17 @@
 """Permisos compartidos basados en roles del usuario SIAAC."""
 from rest_framework.permissions import SAFE_METHODS, BasePermission
+from django.db.models import Q
+
+
+def accessible_zone_q(user, prefix=""):
+    """Ámbito de zonas para usuarios no administradores.
+
+    ``prefix`` permite reutilizar la misma regla desde modelos relacionados
+    como Device, Camera, DetectionEvent y Report.
+    """
+    return Q(**{f"{prefix}crop__owner": user}) | Q(
+        **{f"{prefix}crop__assigned_users": user}
+    )
 
 
 class IsAdministrator(BasePermission):
